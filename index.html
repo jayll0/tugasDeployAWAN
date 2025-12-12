@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pac-Man — Single File</title>
+  <style>
+    :root{--bg:#050505;--wall:#1a73e8;--pellet:#ffd966;--player:#ffeb3b;--ghost-1:#ff5252;--ghost-2:#9c27b0;--ghost-3:#00bcd4}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial;background:var(--bg);color:#fff;display:flex;align-items:center;justify-content:center}
+    .wrap{width:min(900px,96vw);display:grid;grid-template-rows:auto 1fr auto;gap:12px;padding:16px}
+    h1{margin:0;font-size:18px;text-align:center}
+    #game{background:#000;border-radius:8px;display:block;margin:0 auto;box-shadow:0 10px 30px rgba(0,0,0,.6)}
+    .hud{display:flex;justify-content:space-between;align-items:center}
+    .hint{font-size:13px;opacity:.9}
+    .score{font-weight:700}
+    footer{font-size:12px;opacity:.85;text-align:center}
+    /* mobile touch buttons */
+    .controls{display:none;gap:8px;justify-content:center}
+    .btn{background:#222;padding:10px;border-radius:8px;user-select:none}
+    @media (max-width:640px){.controls{display:flex}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Pac‑Man — Tekan Panah / WASD untuk bergerak</h1>
+    <div class="hud"><div class="hint">Lives: <span id="lives">3</span></div><div class="score">Score: <span id="score">0</span></div></div>
+    <canvas id="game" width="720" height="720"></canvas>
+    <div class="controls">
+      <div class="btn" id="up">▲</div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div class="btn" id="left">◀</div>
+        <div class="btn" id="down">▼</div>
+        <div class="btn" id="right">▶</div>
+      </div>
+    </div>
+    <footer>Simple Pac‑Man — single file. Klik area permainan untuk fokus. (Ghosts: random)</footer>
+  </div>
+
+<script>
+// --- CONFIG ---
+const TILE = 24;                 // pixel per tile
+const ROWS = 28;                // typical Pac-Man size (28x28)
+const COLS = 28;
+const CANVAS_SIZE = TILE * ROWS;
+const FPS = 60;
+
+// --- MAP ---
+// 0 = empty, 1 = wall, 2 = pellet, 3 = power pellet
+// small map using 28x28. For brevity, a simple maze is generated here.
+// We'll define a static maze inspired by classic Pac-Man but simplified.
+const raw = [
+  "1111111111111111111111111111",
+  "1000000000000000000000000001",
+  "1011110111110111110111111101",
+  "1020000100000100000100000201",
+  "1011110101110101110101111101",
+  "1000000100000100000100000001",
+  "1111101111110111110111110111",
+  "0000100000000000000000001000",
+  "1110101110111110111010110111",
+  "1000101000100000100010100001",
+  "1011101011101110111010111011",
+  "1000001000000000001000000001",
+  "1111111110110111110111111111",
+  "0000000000100100000000000000",
+  "1111111011110111110111111111",
+  "1000001000000000001000000001",
+  "1011101011101110111010111011",
+  "1000101000100000100010100001",
+  "1110101110111110111010110111",
+  "0000100000000000000000001000",
+  "1111101111110111110111110111",
+  "1000000100000100000100000001",
+  "1011110101110101110101111101",
+  "1020000100000100000100000201",
+  "1011110111110111110111111101",
+  "1000000000000000000000000001",
+  "1111111111111111111111111111",
+  "1111111111111111111111111111"
+];
+
+// convert to numeric grid (ensure 28x28)
+let grid = new Array(ROWS).fill(0).map((_,r)=>new Array(COLS).fill(0));
+for(let r=0;r<ROWS;r++){
+  const line = raw[r] || '1'.repeat(COLS);
+  for(let c=0;c<COLS;c++){
+    const ch = line[c] || '1';
+    if(ch === '1') grid[r][c] = 1;
+    else if(ch === '2') grid[r][c] = 3; // make '2' as power pellet
+    else grid[r][c] = 2; // pellet
+  }
+}
+
+// clear middle box and make path for ghosts & player
+for(let r=12;r<=15;r++) for(let c=11;c<=16;c++) grid[r][c] = 2;
+
+// --- STATE ---
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+canvas.width = CANVAS_SIZE;
+canvas.height = CANVAS_SIZE;
+
+let score = 0;
+let lives = 3;
+document.getElementById('score').innerText = score;
+document.getElementById('lives').innerText = lives;
+
+// player
+let player = {
+  r: 23, c: 14, x: 14 * TILE, y: 23 * TILE,
+  dir: {x:0,y:0}, nextDir: {x:0,y:0}, speed: 2.6,
+  radius: TILE*0.45
+};
+
+// ghosts: simple random movers
+const ghosts = [
+  {r: 13, c: 13, x:13*TILE,y:13*TILE, color:'--ghost-1',dir:{x:0,y:0},speed:1.6,frightened:false},
+  {r: 13, c: 14, x:14*TILE,y:13*TILE, color:'--ghost-2',dir:{x:0,y:0},speed:1.5,frightened:false},
+  {r: 13, c: 15, x:15*TILE,y:13*TILE, color:'--ghost-3',dir:{x:0,y:0},speed:1.4,frightened:false}
+];
+
+// utils
+function tileAt(px,py){ return {r: Math.floor(py / TILE), c: Math.floor(px / TILE)}; }
+function isWall(r,c){ if(r<0||c<0||r>=ROWS||c>=COLS) return true; return grid[r][c]===1; }
+
+// input
+const keys = {};
+window.addEventListener('keydown',e=>{ keys[e.key]=true; handleKey(e); });
+window.addEventListener('keyup',e=>{ keys[e.key]=false; });
+function handleKey(e){ const k = e.key.toLowerCase(); if(['arrowup','w'].includes(k)||k==='w'){player.nextDir={x:0,y:-1};e.preventDefault()} if(['arrowdown','s'].includes(k)||k==='s'){player.nextDir={x:0,y:1};e.preventDefault()} if(['arrowleft','a'].includes(k)||k==='a'){player.nextDir={x:-1,y:0};e.preventDefault()} if(['arrowright','d'].includes(k)||k==='d'){player.nextDir={x:1,y:0};e.preventDefault()} }
+
+// mobile buttons
+['up','down','left','right'].forEach(id=>{const el=document.getElementById(id);if(el)el.addEventListener('touchstart',e=>{e.preventDefault(); if(id==='up')player.nextDir={x:0,y:-1}; if(id==='down')player.nextDir={x:0,y:1}; if(id==='left')player.nextDir={x:-1,y:0}; if(id==='right')player.nextDir={x:1,y:0};});});
+
+// game loop
+let last = performance.now();
+function loop(now){ const dt = Math.min(1/30,(now-last)/1000); last=now; update(dt); render(); requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+
+function update(dt){
+  // try to set direction if possible (grid-aligned)
+  trySetNextDir(player);
+  // move player
+  moveEntity(player, dt);
+  // pellet collision
+  const center = {x: player.x + TILE/2, y: player.y + TILE/2};
+  const t = tileAt(center.x, center.y);
+  if(grid[t.r] && grid[t.r][t.c] && grid[t.r][t.c] !== 1){
+    if(grid[t.r][t.c] === 2){ score += 10; grid[t.r][t.c] = 0; }
+    else if(grid[t.r][t.c] === 3){ score += 50; grid[t.r][t.c] = 0; ghosts.forEach(g=>g.frightened=true); setTimeout(()=>ghosts.forEach(g=>g.frightened=false),7000); }
+    document.getElementById('score').innerText = score;
+  }
+
+  // move ghosts
+  for(let g of ghosts){
+    // random direction decision when at tile center or blocked
+    if(atTileCenter(g)){
+      chooseGhostDir(g);
+    }
+    moveEntity(g, dt, true);
+    // collision with player
+    const dx = (g.x+TILE/2) - (player.x+TILE/2);
+    const dy = (g.y+TILE/2) - (player.y+TILE/2);
+    const dist = Math.hypot(dx,dy);
+    if(dist < TILE*0.7){
+      if(g.frightened){ score += 200; g.x = g.c * TILE; g.y = g.r * TILE; g.frightened = false; document.getElementById('score').innerText = score; }
+      else { loseLife(); }
+    }
+  }
+}
+
+function loseLife(){ lives--; document.getElementById('lives').innerText = lives; if(lives<=0){alert('Game over! Score: '+score); resetGame();} else { // reset positions
+  player.x = player.c * TILE; player.y = player.r * TILE; player.dir={x:0,y:0}; player.nextDir={x:0,y:0};
+  for(let i=0;i<ghosts.length;i++){ ghosts[i].x = ghosts[i].c * TILE; ghosts[i].y = ghosts[i].r * TILE; ghosts[i].dir = {x:0,y:0}; }
+}}
+
+function resetGame(){ score=0; lives=3; document.getElementById('score').innerText = score; document.getElementById('lives').innerText = lives; // refill pellets
+ for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++) if(grid[r][c]!==1) grid[r][c]=2; // place a few power pellets
+ grid[3][2]=3; grid[3][25]=3; grid[24][2]=3; grid[24][25]=3;
+ player.x = 14*TILE; player.y = 23*TILE; player.r=23; player.c=14;
+}
+
+function atTileCenter(ent){ return (Math.abs((ent.x % TILE) - TILE/2) < ent.speed+0.2) && (Math.abs((ent.y % TILE) - TILE/2) < ent.speed+0.2); }
+
+function trySetNextDir(ent){ // only change direction when close to tile center
+  if(ent.nextDir.x===0 && ent.nextDir.y===0) return;
+  const centerX = ent.x + TILE/2; const centerY = ent.y + TILE/2;
+  const tr = Math.floor(centerY / TILE), tc = Math.floor(centerX / TILE);
+  // compute candidate tile if they were to turn
+  const nr = tr + ent.nextDir.y; const nc = tc + ent.nextDir.x;
+  if(!isWall(nr,nc)){
+    // align to center then set
+    if(Math.abs((ent.x+TILE/2) - (tc*TILE+TILE/2)) < ent.speed+0.6 && Math.abs((ent.y+TILE/2) - (tr*TILE+TILE/2)) < ent.speed+0.6){
+      ent.dir = {x:ent.nextDir.x,y:ent.nextDir.y};
+      ent.nextDir = {x:0,y:0};
+    }
+  }
+}
+
+function moveEntity(ent, dt, isGhost=false){
+  // prefer continuous movement with collision checking
+  const speed = ent.speed || (isGhost?1.4:2.6);
+  const vx = (ent.dir.x || 0) * speed;
+  const vy = (ent.dir.y || 0) * speed;
+  // attempt horizontal move
+  if(vx!==0){
+    const nx = ent.x + vx;
+    const probe = tileAt(nx + TILE/2, ent.y + TILE/2);
+    if(!isWall(probe.r, probe.c)) ent.x = nx; else ent.dir.x = 0;
+  }
+  if(vy!==0){
+    const ny = ent.y + vy;
+    const probe = tileAt(ent.x + TILE/2, ny + TILE/2);
+    if(!isWall(probe.r, probe.c)) ent.y = ny; else ent.dir.y = 0;
+  }
+}
+
+function chooseGhostDir(g){
+  // at tile center choose a random available direction that is not reverse
+  const center = {r: Math.floor((g.y+TILE/2)/TILE), c: Math.floor((g.x+TILE/2)/TILE)};
+  const options = [];
+  const dirs = [{x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}];
+  for(let d of dirs){ const nr = center.r + d.y, nc = center.c + d.x; if(!isWall(nr,nc)) options.push(d); }
+  if(options.length===0) return g.dir={x:0,y:0};
+  // avoid immediate reverse
+  const reverse = {x:-g.dir.x, y:-g.dir.y};
+  const choices = options.filter(o=>!(o.x===reverse.x && o.y===reverse.y));
+  const pick = (choices.length? choices[Math.floor(Math.random()*choices.length)] : options[Math.floor(Math.random()*options.length)]);
+  g.dir = pick;
+}
+
+// rendering
+function render(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  // draw background
+  ctx.fillStyle = '#000'; ctx.fillRect(0,0,canvas.width,canvas.height);
+  // draw map
+  for(let r=0;r<ROWS;r++){
+    for(let c=0;c<COLS;c++){
+      const val = grid[r][c];
+      const x = c * TILE, y = r * TILE;
+      if(val===1){ // wall
+        ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--wall') || '#1a73e8';
+        ctx.fillRect(x+2,y+2,TILE-4,TILE-4);
+      } else if(val===2){ // pellet
+        ctx.beginPath(); ctx.arc(x+TILE/2,y+TILE/2, TILE*0.12,0,Math.PI*2); ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--pellet') || '#ffd966'; ctx.fill();
+      } else if(val===3){ // power pellet
+        ctx.beginPath(); ctx.arc(x+TILE/2,y+TILE/2, TILE*0.28,0,Math.PI*2); ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--pellet') || '#ffd966'; ctx.fill();
+      }
+    }
+  }
+  // draw player (Pac-Man)
+  const px = player.x + TILE/2, py = player.y + TILE/2;
+  // mouth animation
+  const t = performance.now()/120;
+  const mouth = Math.abs(Math.sin(t))*0.6;
+  const angle = Math.atan2(player.dir.y||0, player.dir.x||1);
+  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--player') || '#ffeb3b';
+  ctx.beginPath(); ctx.moveTo(px,py);
+  const start = angle - mouth; const end = angle + mouth;
+  ctx.arc(px,py,TILE*0.45,start,end);
+  ctx.closePath(); ctx.fill();
+
+  // draw ghosts
+  for(let g of ghosts){
+    const gx = g.x + TILE/2, gy = g.y + TILE/2;
+    ctx.save();
+    if(g.frightened){ ctx.fillStyle = '#9aaabf'; }
+    else ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(g.color) || '#ff5252';
+    // body
+    ctx.beginPath(); ctx.arc(gx, gy - TILE*0.08, TILE*0.38, Math.PI, 0); ctx.lineTo(gx + TILE*0.38, gy + TILE*0.38); ctx.lineTo(gx - TILE*0.38, gy + TILE*0.38); ctx.closePath(); ctx.fill();
+    // eyes
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(gx - TILE*0.12, gy - TILE*0.02, TILE*0.09,0,Math.PI*2); ctx.arc(gx + TILE*0.12, gy - TILE*0.02, TILE*0.09,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#000'; ctx.beginPath(); ctx.arc(gx - TILE*0.12 + (g.dir.x*0.05*TILE), gy - TILE*0.02 + (g.dir.y*0.05*TILE), TILE*0.04,0,Math.PI*2); ctx.arc(gx + TILE*0.12 + (g.dir.x*0.05*TILE), gy - TILE*0.02 + (g.dir.y*0.05*TILE), TILE*0.04,0,Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+}
+
+// focus click
+canvas.addEventListener('click',()=>canvas.focus());
+canvas.tabIndex = 1000;
+
+// initialize some pellets and power pellets positions
+(function seedPowerPellets(){ grid[3][3]=3; grid[3][24]=3; grid[24][3]=3; grid[24][24]=3;}());
+
+// start positions
+player.x = 14*TILE; player.y = 23*TILE; player.r = 23; player.c = 14;
+for(let i=0;i<ghosts.length;i++){ ghosts[i].x = ghosts[i].c * TILE; ghosts[i].y = ghosts[i].r * TILE; }
+
+</script>
+</body>
+</html>
